@@ -142,6 +142,7 @@ the states above.
 - (Alan Paris) States of features the model does not support are no longer deleted if they have custom settings such as history; a warning is logged instead
 - (Alan Paris) Failed state updates, e.g. while the adapter stops, no longer cause unhandled promise rejections
 - (Alan Paris) macros.run is now readable
+- (Alan Paris) Breaking for Fairlight audio models: audio.master.gain and audio.monitor.gain are now in dB (-100 to 10 and -60 to 10) instead of the switcher's raw hundredths of a dB
 
 ### 0.2.10 (2026-09-27)
 - (Alan Paris) Fixed live updates on 2 M/E and 4 M/E switchers: changes to M/E 2-4 (program, preview, keyers, transitions) were not reflected until the next reconnect

@@ -40,10 +40,12 @@ detected model.
 - dsk<n>.onAir, tie, preMultiplied (boolean); rate (frames); fillSource, keySource (input ID);
   dsk<n>.auto (button): runs the downstream key's auto transition.
 - aux<n>.source (input ID): the source routed to that aux output.
-- audio.master.gain (classic audio: dB, -60 to 6; Fairlight: see below), audio.master.afv (audio follows fade to black).
+- audio.master.gain (dB; -60 to 6 on classic audio, -100 to 10 on Fairlight audio models),
+  audio.master.afv (audio follows fade to black).
   Classic audio only: audio.master.balance (-50 to 50), audio.master.afvCrossfade,
   audio.inputs.input<ID>.gain (dB), balance, mixOption (0 off, 1 on, 2 audio follow video).
-- audio.monitor.gain, audio.monitor.mute; classic audio also audio.monitor.enabled, solo, dim.
+- audio.monitor.gain (dB; -60 to 6 classic, -60 to 10 Fairlight), audio.monitor.mute; classic audio also
+  audio.monitor.enabled, solo, dim.
 - audio.commands.resetPeaks (button): resets the audio peak meters.
 - colorGenerator<n>.hue (0-360 degrees), saturation, luminance (0-100 %).
 - streaming.start, streaming.stop (button); streaming.status (read-only): 1 idle, 2 connecting, 4 streaming,
@@ -66,7 +68,5 @@ How to talk to the user:
 - The switcher may be on air. Change program, keyers on air, fade to black, streaming or recording only on the
   user's explicit request; to change the picture, prefer setting preview and then cut or auto.
 - Find a source by name in inputs.input<ID>.longName; do not guess input IDs.
-- On Fairlight audio models (device.capabilities hasFairlightAudio true) audio.master.gain and audio.monitor.gain
-  are the switcher's raw values, not dB: read the current value and ask before changing it.
 - commands.ftb toggles: check me0.fadeToBlack.isFullyBlack first and write it only once.
 - Errors show in the adapter log. Report what the states show after the change, not only that it was sent.`;

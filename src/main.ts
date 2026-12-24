@@ -449,6 +449,23 @@ const MODEL_CAPABILITIES: Record<string, ModelCapabilities> = {
     },
 };
 
+// Fairlight gains are hundredths of a dB on the wire (atem-connection passes them through
+// unconverted); ranges as used by Bitfocus Companion's ATEM module
+const FAIRLIGHT_MASTER_GAIN_DB = { min: -100, max: 10 };
+const FAIRLIGHT_MONITOR_GAIN_DB = { min: -60, max: 10 };
+
+/**
+ * Convert a gain in dB to the Fairlight protocol's hundredths of a dB, clamped to the given range
+ *
+ * @param db Gain in dB
+ * @param range Allowed range in dB
+ * @param range.min Lowest gain in dB
+ * @param range.max Highest gain in dB
+ */
+function fairlightGainFromDb(db: number, range: { min: number; max: number }): number {
+    return Math.round(Math.min(Math.max(db, range.min), range.max) * 100);
+}
+
 class AtemAdapter extends utils.Adapter {
     private atem: Atem | null = null;
     private reconnectTimeout: ioBroker.Timeout | undefined = undefined;
@@ -1144,8 +1161,8 @@ class AtemAdapter extends utils.Adapter {
                 type: 'number' as const,
                 role: 'level.volume',
                 write: true,
-                min: -60,
-                max: 6,
+                min: this.capabilities.hasFairlightAudio ? FAIRLIGHT_MASTER_GAIN_DB.min : -60,
+                max: this.capabilities.hasFairlightAudio ? FAIRLIGHT_MASTER_GAIN_DB.max : 6,
                 unit: 'dB',
             },
             {
@@ -1208,8 +1225,8 @@ class AtemAdapter extends utils.Adapter {
                 type: 'number' as const,
                 role: 'level.volume',
                 write: true,
-                min: -60,
-                max: 6,
+                min: this.capabilities.hasFairlightAudio ? FAIRLIGHT_MONITOR_GAIN_DB.min : -60,
+                max: this.capabilities.hasFairlightAudio ? FAIRLIGHT_MONITOR_GAIN_DB.max : 6,
                 unit: 'dB',
             },
             { id: 'mute', name: 'Monitor Mute', type: 'boolean' as const, role: 'switch', write: true },
@@ -2057,7 +2074,7 @@ class AtemAdapter extends utils.Adapter {
         if (this.atem?.state?.fairlight?.master) {
             const master = this.atem.state.fairlight.master;
             if (master.properties?.faderGain !== undefined) {
-                await this.setState('audio.master.gain', master.properties.faderGain, true);
+                await this.setState('audio.master.gain', master.properties.faderGain / 100, true);
             }
             if (master.properties?.followFadeToBlack !== undefined) {
                 await this.setState('audio.master.afv', master.properties.followFadeToBlack, true);
@@ -2098,7 +2115,7 @@ class AtemAdapter extends utils.Adapter {
         if (this.capabilities.hasFairlightAudio && this.atem?.state?.fairlight?.monitor) {
             const monitor = this.atem.state.fairlight.monitor;
             if (monitor.gain !== undefined) {
-                await this.setState('audio.monitor.gain', monitor.gain, true);
+                await this.setState('audio.monitor.gain', monitor.gain / 100, true);
             }
             if (monitor.inputMasterMuted !== undefined) {
                 await this.setState('audio.monitor.mute', monitor.inputMasterMuted, true);
@@ -2619,7 +2636,14 @@ class AtemAdapter extends utils.Adapter {
             if (parts[1] === 'gain') {
                 // Handle both Classic and Fairlight audio
                 if (this.capabilities.hasFairlightAudio && this.atem.state?.fairlight?.master) {
-                    await this.atem.setFairlightAudioMixerMasterProps({ faderGain: Number(value) });
+                    const db = Number(value);
+                    if (!Number.isFinite(db)) {
+                        this.log.warn(`Master gain: ${value} is not a number`);
+                        return;
+                    }
+                    await this.atem.setFairlightAudioMixerMasterProps({
+                        faderGain: fairlightGainFromDb(db, FAIRLIGHT_MASTER_GAIN_DB),
+                    });
                     this.log.info(`Set Fairlight master audio gain: ${value}`);
                 } else {
                     await this.atem.setClassicAudioMixerMasterProps({ gain: Number(value) });
@@ -2648,7 +2672,12 @@ class AtemAdapter extends utils.Adapter {
                 // Fairlight monitor controls (simplified - only gain and mute)
                 const props: any = {};
                 if (parts[1] === 'gain') {
-                    props.gain = Number(value);
+                    const db = Number(value);
+                    if (!Number.isFinite(db)) {
+                        this.log.warn(`Monitor gain: ${value} is not a number`);
+                        return;
+                    }
+                    props.gain = fairlightGainFromDb(db, FAIRLIGHT_MONITOR_GAIN_DB);
                 } else if (parts[1] === 'mute') {
                     props.inputMasterMuted = Boolean(value);
                 }
