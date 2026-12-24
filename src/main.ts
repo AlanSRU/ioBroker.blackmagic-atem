@@ -6,6 +6,7 @@
 
 import * as utils from '@iobroker/adapter-core';
 import { Atem, AtemConnectionStatus } from 'atem-connection';
+import { COMMANDS, HELP } from './lib/help';
 
 // Adapter configuration interface
 declare global {
@@ -471,6 +472,7 @@ class AtemAdapter extends utils.Adapter {
         });
         this.on('ready', this.onReady.bind(this));
         this.on('stateChange', this.onStateChange.bind(this));
+        this.on('message', this.onMessage.bind(this));
         this.on('unload', this.onUnload.bind(this));
     }
 
@@ -682,6 +684,19 @@ class AtemAdapter extends utils.Adapter {
             });
 
             if (objects?.rows?.length) {
+                // Keep the whole subtree if any object in it has custom settings (history, etc.):
+                // deleting them would lose that configuration for good
+                const withCustom = objects.rows.find(row => {
+                    const custom = row.value?.common?.custom;
+                    return custom && typeof custom === 'object' && Object.keys(custom).length > 0;
+                });
+                if (withCustom) {
+                    this.log.warn(
+                        `Not deleting ${objectId}, which the current model does not support: ${withCustom.id} has custom settings (e.g. history). Remove them to let the adapter clean up.`,
+                    );
+                    return;
+                }
+
                 this.log.debug(`Deleting orphaned object tree: ${objectId} (${objects.rows.length} objects)`);
 
                 // Delete all child objects
@@ -727,6 +742,15 @@ class AtemAdapter extends utils.Adapter {
                 obj.common.def = obj.common.type === 'boolean' ? false : '';
             }
         }
+        // extendObject merges common.states, so keys dropped from the map would survive: clear it first
+        const newStates = obj.type === 'state' ? obj.common.states : undefined;
+        if (newStates && typeof newStates === 'object') {
+            const existing = await this.getObjectAsync(id);
+            const oldStates = existing?.common?.states;
+            if (oldStates && typeof oldStates === 'object' && Object.keys(oldStates).some(key => !(key in newStates))) {
+                await this.extendObject(id, { common: { states: null } });
+            }
+        }
         await this.extendObject(id, obj);
         this.ensuredObjects.add(id);
     }
@@ -755,8 +779,8 @@ class AtemAdapter extends utils.Adapter {
         }
 
         // Set the configured model immediately (doesn't require connection)
-        await this.setStateAsync('device.configuredModel', this.config.model || 'auto', true);
-        await this.setStateAsync('device.capabilities', JSON.stringify(this.capabilities), true);
+        await this.setState('device.configuredModel', this.config.model || 'auto', true);
+        await this.setState('device.capabilities', JSON.stringify(this.capabilities), true);
     }
 
     private async createMixEffectStates(meIndex: number): Promise<void> {
@@ -1263,7 +1287,7 @@ class AtemAdapter extends utils.Adapter {
                 role: 'level.color.hue',
                 write: true,
                 min: 0,
-                max: 3600,
+                max: 360,
                 unit: '°',
             },
             {
@@ -1273,7 +1297,7 @@ class AtemAdapter extends utils.Adapter {
                 role: 'level.color.saturation',
                 write: true,
                 min: 0,
-                max: 1000,
+                max: 100,
                 unit: '%',
             },
             {
@@ -1283,7 +1307,7 @@ class AtemAdapter extends utils.Adapter {
                 role: 'level.color.luminance',
                 write: true,
                 min: 0,
-                max: 1000,
+                max: 100,
                 unit: '%',
             },
         ];
@@ -1322,7 +1346,8 @@ class AtemAdapter extends utils.Adapter {
                 role: 'value',
                 read: true,
                 write: false,
-                states: { 0: 'Idle', 1: 'Connecting', 2: 'Streaming', 4: 'Stopping' },
+                def: 1,
+                states: { 1: 'Idle', 2: 'Connecting', 4: 'Streaming', 32: 'Stopping' },
             },
             native: {},
         });
@@ -1388,7 +1413,7 @@ class AtemAdapter extends utils.Adapter {
                 role: 'value',
                 read: true,
                 write: false,
-                states: { 0: 'Idle', 1: 'Recording', 2: 'Stopping' },
+                states: { 0: 'Idle', 1: 'Recording', 128: 'Stopping' },
             },
             native: {},
         });
@@ -1465,7 +1490,7 @@ class AtemAdapter extends utils.Adapter {
         }
 
         // Use setObject to fully replace sourceType (extendObject merges and won't remove old states entries)
-        await this.setObjectAsync(`${mpId}.sourceType`, {
+        await this.setObject(`${mpId}.sourceType`, {
             type: 'state',
             common: {
                 name: 'Source Type',
@@ -1588,10 +1613,10 @@ class AtemAdapter extends utils.Adapter {
                 type: 'number' as const,
                 role: 'level',
                 write: true,
-                read: false,
+                read: true,
                 min: 0,
                 max: 99,
-                desc: 'Run macro by index (0-99); write-only trigger, use macros.runningIndex to read the active macro',
+                desc: 'Run macro by index (0-99); not confirmed, use macros.runningIndex to read the active macro',
             },
             {
                 id: 'stop',
@@ -1732,22 +1757,26 @@ class AtemAdapter extends utils.Adapter {
                 }
                 this.log.info('Connected to ATEM');
                 this.isConnecting = false;
-                await this.setStateAsync('info.connection', true, true);
+                try {
+                    await this.setState('info.connection', true, true);
 
-                // Update capabilities from actual device if auto-detect
-                if (this.config.model === 'auto' && this.atem?.state) {
-                    await this.updateCapabilitiesFromDevice();
-                    // Re-create state structure with actual device capabilities
-                    // This cleans up states that don't apply to the detected model
-                    this.log.info('Rebuilding state structure based on detected device capabilities...');
-                    await this.createStateStructure();
-                    this.log.info('State structure rebuilt successfully');
-                }
+                    // Update capabilities from actual device if auto-detect
+                    if (this.config.model === 'auto' && this.atem?.state) {
+                        await this.updateCapabilitiesFromDevice();
+                        // Re-create state structure with actual device capabilities
+                        // This cleans up states that don't apply to the detected model
+                        this.log.info('Rebuilding state structure based on detected device capabilities...');
+                        await this.createStateStructure();
+                        this.log.info('State structure rebuilt successfully');
+                    }
 
-                if (this.unloaded) {
-                    return;
+                    if (this.unloaded) {
+                        return;
+                    }
+                    await this.updateAllStates();
+                } catch (error) {
+                    this.logUpdateError(error);
                 }
-                await this.updateAllStates();
             });
 
             this.atem.on('disconnected', () => {
@@ -1755,7 +1784,7 @@ class AtemAdapter extends utils.Adapter {
                     return;
                 }
                 this.log.warn('Disconnected from ATEM');
-                void this.setStateAsync('info.connection', false, true);
+                this.setState('info.connection', false, true).catch(error => this.logUpdateError(error));
                 // Release this instance (it would otherwise keep retrying on its own) and
                 // reconnect with a fresh one after the configured interval
                 void this.releaseAtem();
@@ -1832,7 +1861,7 @@ class AtemAdapter extends utils.Adapter {
         this.log.info(`Device capabilities detected: ${JSON.stringify(this.capabilities)}`);
 
         // Update capabilities state
-        await this.setStateAsync('device.capabilities', JSON.stringify(this.capabilities), true);
+        await this.setState('device.capabilities', JSON.stringify(this.capabilities), true);
     }
 
     private scheduleReconnect(): void {
@@ -1868,13 +1897,13 @@ class AtemAdapter extends utils.Adapter {
 
         // Device info
         if (state.info) {
-            await this.setStateAsync('device.modelName', state.info.productIdentifier || 'Unknown', true);
-            await this.setStateAsync('device.productId', state.info.model?.toString() || 'Unknown', true);
+            await this.setState('device.modelName', state.info.productIdentifier || 'Unknown', true);
+            await this.setState('device.productId', state.info.model?.toString() || 'Unknown', true);
         }
 
         // Video mode
         if (state.settings?.videoMode !== undefined) {
-            await this.setStateAsync('device.videoMode', state.settings.videoMode.toString(), true);
+            await this.setState('device.videoMode', state.settings.videoMode.toString(), true);
         }
 
         // Mix Effects
@@ -1929,47 +1958,39 @@ class AtemAdapter extends utils.Adapter {
         const me = this.atem.state.video.mixEffects[meIndex];
         const meId = `me${meIndex}`;
 
-        await this.setStateAsync(`${meId}.programInput`, me.programInput || 0, true);
-        await this.setStateAsync(`${meId}.previewInput`, me.previewInput || 0, true);
-        await this.setStateAsync(`${meId}.inTransition`, me.transitionPosition?.inTransition || false, true);
-        await this.setStateAsync(`${meId}.transitionPosition`, me.transitionPosition?.handlePosition || 0, true);
-        await this.setStateAsync(
-            `${meId}.transitionFramesRemaining`,
-            me.transitionPosition?.remainingFrames || 0,
-            true,
-        );
+        await this.setState(`${meId}.programInput`, me.programInput || 0, true);
+        await this.setState(`${meId}.previewInput`, me.previewInput || 0, true);
+        await this.setState(`${meId}.inTransition`, me.transitionPosition?.inTransition || false, true);
+        await this.setState(`${meId}.transitionPosition`, me.transitionPosition?.handlePosition || 0, true);
+        await this.setState(`${meId}.transitionFramesRemaining`, me.transitionPosition?.remainingFrames || 0, true);
 
         // Transition settings
         if (me.transitionProperties) {
-            await this.setStateAsync(`${meId}.transition.style`, me.transitionProperties.nextStyle || 0, true);
+            await this.setState(`${meId}.transition.style`, me.transitionProperties.nextStyle || 0, true);
         }
 
         if (me.transitionSettings) {
             if (me.transitionSettings.mix) {
-                await this.setStateAsync(`${meId}.transition.mixRate`, me.transitionSettings.mix.rate || 30, true);
+                await this.setState(`${meId}.transition.mixRate`, me.transitionSettings.mix.rate || 30, true);
             }
             if (me.transitionSettings.dip) {
-                await this.setStateAsync(`${meId}.transition.dipRate`, me.transitionSettings.dip.rate || 30, true);
-                await this.setStateAsync(`${meId}.transition.dipSource`, me.transitionSettings.dip.input || 0, true);
+                await this.setState(`${meId}.transition.dipRate`, me.transitionSettings.dip.rate || 30, true);
+                await this.setState(`${meId}.transition.dipSource`, me.transitionSettings.dip.input || 0, true);
             }
             if (me.transitionSettings.wipe) {
-                await this.setStateAsync(`${meId}.transition.wipeRate`, me.transitionSettings.wipe.rate || 30, true);
-                await this.setStateAsync(
-                    `${meId}.transition.wipePattern`,
-                    me.transitionSettings.wipe.pattern || 0,
-                    true,
-                );
+                await this.setState(`${meId}.transition.wipeRate`, me.transitionSettings.wipe.rate || 30, true);
+                await this.setState(`${meId}.transition.wipePattern`, me.transitionSettings.wipe.pattern || 0, true);
             }
             if (me.transitionSettings.DVE) {
-                await this.setStateAsync(`${meId}.transition.dveRate`, me.transitionSettings.DVE.rate || 30, true);
+                await this.setState(`${meId}.transition.dveRate`, me.transitionSettings.DVE.rate || 30, true);
             }
         }
 
         // Fade to Black
         if (me.fadeToBlack) {
-            await this.setStateAsync(`${meId}.fadeToBlack.isFullyBlack`, me.fadeToBlack.isFullyBlack || false, true);
-            await this.setStateAsync(`${meId}.fadeToBlack.inTransition`, me.fadeToBlack.inTransition || false, true);
-            await this.setStateAsync(`${meId}.fadeToBlack.rate`, me.fadeToBlack.rate || 30, true);
+            await this.setState(`${meId}.fadeToBlack.isFullyBlack`, me.fadeToBlack.isFullyBlack || false, true);
+            await this.setState(`${meId}.fadeToBlack.inTransition`, me.fadeToBlack.inTransition || false, true);
+            await this.setState(`${meId}.fadeToBlack.rate`, me.fadeToBlack.rate || 30, true);
         }
 
         // Upstream Keyers
@@ -1977,16 +1998,12 @@ class AtemAdapter extends utils.Adapter {
             for (let i = 0; i < me.upstreamKeyers.length && i < this.capabilities.upstreamKeyers; i++) {
                 const usk = me.upstreamKeyers[i];
                 if (usk) {
-                    await this.setStateAsync(`${meId}.usk${i}.onAir`, usk.onAir || false, true);
-                    await this.setStateAsync(`${meId}.usk${i}.type`, usk.mixEffectKeyType || 0, true);
-                    await this.setStateAsync(`${meId}.usk${i}.fillSource`, usk.fillSource || 0, true);
-                    await this.setStateAsync(`${meId}.usk${i}.keySource`, usk.cutSource || 0, true);
-                    await this.setStateAsync(
-                        `${meId}.usk${i}.maskEnabled`,
-                        usk.maskSettings?.maskEnabled || false,
-                        true,
-                    );
-                    await this.setStateAsync(`${meId}.usk${i}.flyEnabled`, usk.flyEnabled || false, true);
+                    await this.setState(`${meId}.usk${i}.onAir`, usk.onAir || false, true);
+                    await this.setState(`${meId}.usk${i}.type`, usk.mixEffectKeyType || 0, true);
+                    await this.setState(`${meId}.usk${i}.fillSource`, usk.fillSource || 0, true);
+                    await this.setState(`${meId}.usk${i}.keySource`, usk.cutSource || 0, true);
+                    await this.setState(`${meId}.usk${i}.maskEnabled`, usk.maskSettings?.maskEnabled || false, true);
+                    await this.setState(`${meId}.usk${i}.flyEnabled`, usk.flyEnabled || false, true);
                 }
             }
         }
@@ -2004,13 +2021,13 @@ class AtemAdapter extends utils.Adapter {
         ) {
             const dsk = this.atem.state.video.downstreamKeyers[i];
             if (dsk) {
-                await this.setStateAsync(`dsk${i}.onAir`, dsk.onAir || false, true);
-                await this.setStateAsync(`dsk${i}.tie`, dsk.properties?.tie || false, true);
-                await this.setStateAsync(`dsk${i}.inTransition`, dsk.inTransition || false, true);
-                await this.setStateAsync(`dsk${i}.rate`, dsk.properties?.rate || 30, true);
-                await this.setStateAsync(`dsk${i}.fillSource`, dsk.sources?.fillSource || 0, true);
-                await this.setStateAsync(`dsk${i}.keySource`, dsk.sources?.cutSource || 0, true);
-                await this.setStateAsync(`dsk${i}.preMultiplied`, dsk.properties?.preMultiply || false, true);
+                await this.setState(`dsk${i}.onAir`, dsk.onAir || false, true);
+                await this.setState(`dsk${i}.tie`, dsk.properties?.tie || false, true);
+                await this.setState(`dsk${i}.inTransition`, dsk.inTransition || false, true);
+                await this.setState(`dsk${i}.rate`, dsk.properties?.rate || 30, true);
+                await this.setState(`dsk${i}.fillSource`, dsk.sources?.fillSource || 0, true);
+                await this.setState(`dsk${i}.keySource`, dsk.sources?.cutSource || 0, true);
+                await this.setState(`dsk${i}.preMultiplied`, dsk.properties?.preMultiply || false, true);
             }
         }
     }
@@ -2024,26 +2041,26 @@ class AtemAdapter extends utils.Adapter {
         for (const [auxIndex, source] of Object.entries(auxOutputs)) {
             const index = parseInt(auxIndex);
             if (index < this.capabilities.auxOutputs) {
-                await this.setStateAsync(`aux${index}.source`, source || 0, true);
+                await this.setState(`aux${index}.source`, source || 0, true);
             }
         }
     }
 
     private async updateAudioStates(): Promise<void> {
         if (this.atem?.state?.audio?.master) {
-            await this.setStateAsync('audio.master.gain', this.atem.state.audio.master.gain || 0, true);
-            await this.setStateAsync('audio.master.balance', this.atem.state.audio.master.balance || 0, true);
-            await this.setStateAsync('audio.master.afv', this.atem.state.audio.master.followFadeToBlack || false, true);
+            await this.setState('audio.master.gain', this.atem.state.audio.master.gain || 0, true);
+            await this.setState('audio.master.balance', this.atem.state.audio.master.balance || 0, true);
+            await this.setState('audio.master.afv', this.atem.state.audio.master.followFadeToBlack || false, true);
         }
 
         // Also check Fairlight audio if available
         if (this.atem?.state?.fairlight?.master) {
             const master = this.atem.state.fairlight.master;
             if (master.properties?.faderGain !== undefined) {
-                await this.setStateAsync('audio.master.gain', master.properties.faderGain, true);
+                await this.setState('audio.master.gain', master.properties.faderGain, true);
             }
             if (master.properties?.followFadeToBlack !== undefined) {
-                await this.setStateAsync('audio.master.afv', master.properties.followFadeToBlack, true);
+                await this.setState('audio.master.afv', master.properties.followFadeToBlack, true);
             }
         }
 
@@ -2051,7 +2068,7 @@ class AtemAdapter extends utils.Adapter {
         // deletes audio.master.afvCrossfade on Fairlight models, so skip the writes there)
         if (!this.capabilities.hasFairlightAudio) {
             if (this.atem?.state?.audio?.audioFollowVideoCrossfadeTransitionEnabled !== undefined) {
-                await this.setStateAsync(
+                await this.setState(
                     'audio.master.afvCrossfade',
                     this.atem.state.audio.audioFollowVideoCrossfadeTransitionEnabled,
                     true,
@@ -2059,7 +2076,7 @@ class AtemAdapter extends utils.Adapter {
             }
 
             if (this.atem?.state?.fairlight?.audioFollowVideoCrossfadeTransitionEnabled !== undefined) {
-                await this.setStateAsync(
+                await this.setState(
                     'audio.master.afvCrossfade',
                     this.atem.state.fairlight.audioFollowVideoCrossfadeTransitionEnabled,
                     true,
@@ -2070,21 +2087,21 @@ class AtemAdapter extends utils.Adapter {
         // Update monitor states (Classic Audio)
         if (this.atem?.state?.audio?.monitor) {
             const monitor = this.atem.state.audio.monitor;
-            await this.setStateAsync('audio.monitor.enabled', monitor.enabled || false, true);
-            await this.setStateAsync('audio.monitor.gain', monitor.gain || 0, true);
-            await this.setStateAsync('audio.monitor.mute', monitor.mute || false, true);
-            await this.setStateAsync('audio.monitor.solo', monitor.solo || false, true);
-            await this.setStateAsync('audio.monitor.dim', monitor.dim || false, true);
+            await this.setState('audio.monitor.enabled', monitor.enabled || false, true);
+            await this.setState('audio.monitor.gain', monitor.gain || 0, true);
+            await this.setState('audio.monitor.mute', monitor.mute || false, true);
+            await this.setState('audio.monitor.solo', monitor.solo || false, true);
+            await this.setState('audio.monitor.dim', monitor.dim || false, true);
         }
 
         // Update Fairlight monitor if available
         if (this.capabilities.hasFairlightAudio && this.atem?.state?.fairlight?.monitor) {
             const monitor = this.atem.state.fairlight.monitor;
             if (monitor.gain !== undefined) {
-                await this.setStateAsync('audio.monitor.gain', monitor.gain, true);
+                await this.setState('audio.monitor.gain', monitor.gain, true);
             }
             if (monitor.inputMasterMuted !== undefined) {
-                await this.setStateAsync('audio.monitor.mute', monitor.inputMasterMuted, true);
+                await this.setState('audio.monitor.mute', monitor.inputMasterMuted, true);
             }
         }
     }
@@ -2097,9 +2114,10 @@ class AtemAdapter extends utils.Adapter {
         for (const [index, cg] of Object.entries(this.atem.state.colorGenerators)) {
             const cgIndex = parseInt(index);
             if (cgIndex < this.capabilities.colorGenerators && cg) {
-                await this.setStateAsync(`colorGenerator${cgIndex}.hue`, cg.hue || 0, true);
-                await this.setStateAsync(`colorGenerator${cgIndex}.saturation`, cg.saturation || 0, true);
-                await this.setStateAsync(`colorGenerator${cgIndex}.luminance`, cg.luma || 0, true);
+                // The switcher counts in tenths: hue 0-3599, saturation and luma 0-1000
+                await this.setState(`colorGenerator${cgIndex}.hue`, (cg.hue || 0) / 10, true);
+                await this.setState(`colorGenerator${cgIndex}.saturation`, (cg.saturation || 0) / 10, true);
+                await this.setState(`colorGenerator${cgIndex}.luminance`, (cg.luma || 0) / 10, true);
             }
         }
     }
@@ -2111,14 +2129,14 @@ class AtemAdapter extends utils.Adapter {
         const streaming = this.atem.state.streaming;
 
         if (streaming.status) {
-            await this.setStateAsync('streaming.status', streaming.status.state || 0, true);
+            await this.setState('streaming.status', streaming.status.state, true);
         }
         if (streaming.duration) {
             const duration = this.timecodeToSeconds(streaming.duration);
-            await this.setStateAsync('streaming.duration', duration, true);
+            await this.setState('streaming.duration', duration, true);
         }
         if (streaming.stats?.encodingBitrate !== undefined) {
-            await this.setStateAsync('streaming.cacheUsed', streaming.stats.cacheUsed || 0, true);
+            await this.setState('streaming.cacheUsed', streaming.stats.cacheUsed || 0, true);
         }
     }
 
@@ -2129,18 +2147,18 @@ class AtemAdapter extends utils.Adapter {
         const recording = this.atem.state.recording;
 
         if (recording.status) {
-            await this.setStateAsync('recording.status', recording.status.state || 0, true);
+            await this.setState('recording.status', recording.status.state, true);
         }
         if (recording.duration) {
             const duration = this.timecodeToSeconds(recording.duration);
-            await this.setStateAsync('recording.duration', duration, true);
+            await this.setState('recording.duration', duration, true);
         }
         // Get remaining disk space from first disk if available
         const disks = recording.disks;
         if (disks) {
             for (const disk of Object.values(disks)) {
                 if (disk && disk.recordingTimeAvailable !== undefined) {
-                    await this.setStateAsync('recording.remainingDiskSpace', disk.recordingTimeAvailable, true);
+                    await this.setState('recording.remainingDiskSpace', disk.recordingTimeAvailable, true);
                     break;
                 }
             }
@@ -2155,14 +2173,14 @@ class AtemAdapter extends utils.Adapter {
         for (let i = 0; i < this.atem.state.media.players.length && i < this.capabilities.mediaPlayers; i++) {
             const mp = this.atem.state.media.players[i];
             if (mp) {
-                await this.setStateAsync(`mediaPlayer${i}.sourceType`, mp.sourceType || 1, true);
-                await this.setStateAsync(`mediaPlayer${i}.stillIndex`, mp.stillIndex || 0, true);
+                await this.setState(`mediaPlayer${i}.sourceType`, mp.sourceType || 1, true);
+                await this.setState(`mediaPlayer${i}.stillIndex`, mp.stillIndex || 0, true);
                 if (this.capabilities.mediaClips > 0) {
-                    await this.setStateAsync(`mediaPlayer${i}.clipIndex`, mp.clipIndex || 0, true);
+                    await this.setState(`mediaPlayer${i}.clipIndex`, mp.clipIndex || 0, true);
                 }
-                await this.setStateAsync(`mediaPlayer${i}.playing`, mp.playing || false, true);
-                await this.setStateAsync(`mediaPlayer${i}.loop`, mp.loop || false, true);
-                await this.setStateAsync(`mediaPlayer${i}.atBeginning`, mp.atBeginning || false, true);
+                await this.setState(`mediaPlayer${i}.playing`, mp.playing || false, true);
+                await this.setState(`mediaPlayer${i}.loop`, mp.loop || false, true);
+                await this.setState(`mediaPlayer${i}.atBeginning`, mp.atBeginning || false, true);
             }
         }
     }
@@ -2175,10 +2193,10 @@ class AtemAdapter extends utils.Adapter {
         // Update macro player state
         const player = this.atem.state.macro.macroPlayer;
         if (player) {
-            await this.setStateAsync('macros.isRunning', player.isRunning || false, true);
-            await this.setStateAsync('macros.isWaiting', player.isWaiting || false, true);
-            await this.setStateAsync('macros.loop', player.loop || false, true);
-            await this.setStateAsync('macros.runningIndex', player.macroIndex || 0, true);
+            await this.setState('macros.isRunning', player.isRunning || false, true);
+            await this.setState('macros.isWaiting', player.isWaiting || false, true);
+            await this.setState('macros.loop', player.loop || false, true);
+            await this.setState('macros.runningIndex', player.macroIndex || 0, true);
         }
 
         // Update macro slot properties (names and used status)
@@ -2188,14 +2206,14 @@ class AtemAdapter extends utils.Adapter {
             for (const [index, props] of Object.entries(macroProps)) {
                 if (props) {
                     const slotIndex = parseInt(index);
-                    await this.setStateAsync(`macros.slots.${slotIndex}.name`, props.name || '', true);
-                    await this.setStateAsync(`macros.slots.${slotIndex}.isUsed`, props.isUsed || false, true);
+                    await this.setState(`macros.slots.${slotIndex}.name`, props.name || '', true);
+                    await this.setState(`macros.slots.${slotIndex}.isUsed`, props.isUsed || false, true);
                     if (props.isUsed) {
                         recordedCount++;
                     }
                 }
             }
-            await this.setStateAsync('macros.recordedCount', recordedCount, true);
+            await this.setState('macros.recordedCount', recordedCount, true);
         }
     }
 
@@ -2219,8 +2237,8 @@ class AtemAdapter extends utils.Adapter {
             }
         }
 
-        await this.setStateAsync('tally.programInputs', JSON.stringify(programInputs), true);
-        await this.setStateAsync('tally.previewInputs', JSON.stringify(previewInputs), true);
+        await this.setState('tally.programInputs', JSON.stringify(programInputs), true);
+        await this.setState('tally.previewInputs', JSON.stringify(previewInputs), true);
     }
 
     private async updateInputStates(): Promise<void> {
@@ -2260,7 +2278,7 @@ class AtemAdapter extends utils.Adapter {
                     },
                     native: {},
                 });
-                await this.setStateAsync(`${stateId}.${state.id}`, state.value, true);
+                await this.setState(`${stateId}.${state.id}`, state.value, true);
             }
         }
     }
@@ -2300,7 +2318,7 @@ class AtemAdapter extends utils.Adapter {
                         },
                         native: {},
                     });
-                    await this.setStateAsync(`${stateId}.${state.id}`, state.value, true);
+                    await this.setState(`${stateId}.${state.id}`, state.value, true);
                 }
             }
         }
@@ -2355,15 +2373,28 @@ class AtemAdapter extends utils.Adapter {
         }
 
         for (const meIndex of meIndices) {
-            void this.updateMixEffectStates(meIndex);
+            this.updateMixEffectStates(meIndex).catch(error => this.logUpdateError(error));
         }
         for (const update of updaters) {
-            void update.call(this);
+            update.call(this).catch(error => this.logUpdateError(error));
         }
 
         // Always update tally on video changes
         if (videoChanged) {
-            void this.updateTallyStates();
+            this.updateTallyStates().catch(error => this.logUpdateError(error));
+        }
+    }
+
+    /**
+     * Log a failed state update from a switcher event; expected while the adapter shuts down
+     *
+     * @param error The rejection of the update
+     */
+    private logUpdateError(error: unknown): void {
+        if (this.unloaded) {
+            this.log.debug(`State update after unload: ${(error as Error).message}`);
+        } else {
+            this.log.warn(`Failed to update states from the switcher: ${(error as Error).message}`);
         }
     }
 
@@ -2663,7 +2694,7 @@ class AtemAdapter extends utils.Adapter {
                 this.log.info('Reset all Classic audio peaks');
             }
             // Reset button state back to false
-            await this.setStateAsync('audio.commands.resetPeaks', false, true);
+            await this.setState('audio.commands.resetPeaks', false, true);
         } else if (parts[0] === 'inputs' && parts[1].startsWith('input')) {
             const inputId = parseInt(parts[1].substring(5));
             if (parts[2] === 'gain') {
@@ -2688,10 +2719,20 @@ class AtemAdapter extends utils.Adapter {
             return;
         }
 
+        const input = Number(value);
+        if (!Number.isFinite(input)) {
+            this.log.warn(`Color generator ${cgIndex + 1} ${property}: ${value} is not a number`);
+            return;
+        }
+        // States use degrees (0-360) and percent (0-100); the switcher counts in tenths
+        const tenths =
+            property === 'hue'
+                ? Math.round((((input % 360) + 360) % 360) * 10) % 3600
+                : Math.round(Math.min(Math.max(input, 0), 100) * 10);
         const currentCg = this.atem.state?.colorGenerators?.[cgIndex];
-        const hue = property === 'hue' ? Number(value) : currentCg?.hue || 0;
-        const saturation = property === 'saturation' ? Number(value) : currentCg?.saturation || 0;
-        const luma = property === 'luminance' ? Number(value) : currentCg?.luma || 0;
+        const hue = property === 'hue' ? tenths : currentCg?.hue || 0;
+        const saturation = property === 'saturation' ? tenths : currentCg?.saturation || 0;
+        const luma = property === 'luminance' ? tenths : currentCg?.luma || 0;
 
         await this.atem.setColorGeneratorColour({ hue, saturation, luma }, cgIndex);
         this.log.info(`Set color generator ${cgIndex + 1} ${property}: ${value}`);
@@ -2730,6 +2771,32 @@ class AtemAdapter extends utils.Adapter {
         } else if (property === 'loop') {
             await this.atem.setMediaPlayerSettings({ loop: Boolean(value) }, mpIndex);
             this.log.info(`Set media player ${mpIndex + 1} loop: ${value}`);
+        }
+    }
+
+    /**
+     * Answer messages sent with sendTo; "help" describes the adapter for AI agents and script authors
+     *
+     * @param obj The received message
+     */
+    private onMessage(obj: ioBroker.Message): void {
+        if (typeof obj !== 'object' || !obj.command) {
+            return;
+        }
+
+        const respond = (answer: Record<string, unknown>): void => {
+            if (obj.callback) {
+                this.sendTo(obj.from, obj.command, answer, obj.callback);
+            }
+        };
+
+        switch (obj.command) {
+            case 'help':
+                respond({ help: HELP, commands: COMMANDS });
+                break;
+            default:
+                respond({ error: `Unknown command: ${obj.command}` });
+                break;
         }
     }
 
