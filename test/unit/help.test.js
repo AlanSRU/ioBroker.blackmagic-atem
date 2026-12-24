@@ -8,7 +8,8 @@ const path = require('node:path');
 
 const { COMMANDS, HELP } = require('../../build/lib/help');
 
-const mainSource = fs.readFileSync(path.join(__dirname, '../../src/main.ts'), 'utf8');
+// Windows checkouts have CRLF line endings
+const mainSource = fs.readFileSync(path.join(__dirname, '../../src/main.ts'), 'utf8').replace(/\r\n/g, '\n');
 
 /**
  * @param {string} startMarker text where the section starts
