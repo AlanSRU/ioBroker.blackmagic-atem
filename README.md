@@ -131,8 +131,7 @@ the states above.
     Placeholder for the next version (at the beginning of the line):
     ### __WORK IN PROGRESS__
 -->
-
-### __WORK IN PROGRESS__
+### 0.3.0 (2026-12-24)
 
 - (Alan Paris) Added error reporting via Sentry (can be switched off, see README)
 - (Alan Paris) Updated @iobroker/adapter-core to 3.5.0, which is tested with js-controller 8
@@ -172,11 +171,6 @@ the states above.
 - (Alan Paris) Clamp the reconnect interval in code so out-of-range config values cannot break the timer
 - (Alan Paris) Removed the unused `pollInterval` config option (the adapter is fully push-based)
 - (Alan Paris) Removed the unused `audio.master.programOutGain` state
-
-### 0.2.6 (2026-07-04)
-- (Alan Paris) Updated atem-connection to 3.9.0 and dev dependencies (@iobroker/types, rimraf)
-- (Alan Paris) Extended tsconfig from @tsconfig/node22 for standardized type checking
-- (Alan Paris) Switched Dependabot to cron schedules to distribute update load
 
 [Older changelogs can be found there](CHANGELOG_OLD.md)
 
