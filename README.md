@@ -178,4 +178,4 @@ the states above.
 
 MIT License — see [LICENSE](LICENSE) for details.
 
-Copyright (c) 2024-2026 Alan Paris <alan.paris@scottish.rugby>
+Copyright (c) 2024-2027 Alan Paris <alan.paris@scottish.rugby>
